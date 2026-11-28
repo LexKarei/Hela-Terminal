@@ -1,0 +1,27 @@
+name: Feature
+description: A user facing capability or screen
+labels: ["type:feature"]
+body:
+  - type: dropdown
+    id: phase
+    attributes:
+      label: Phase
+      options: ["0 Shell", "1 First real data", "2 Live and local", "3 Research and advisors", "4 Pro depth", "5 Institutions"]
+    validations: { required: true }
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What can the user do after this ships?
+    validations: { required: true }
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Checklist, including empty, error and locked states
+    validations: { required: true }
+  - type: textarea
+    id: data
+    attributes:
+      label: Data and contracts
+      description: Endpoints, tables, sources, licence implications

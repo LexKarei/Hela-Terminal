@@ -1,0 +1,21 @@
+name: go
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  go-check:
+    # Skipped until the service exists. A skipped job counts as passing for required checks.
+    if: hashFiles('services/api-gateway/go.mod') != ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/api-gateway
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/api-gateway/go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go build ./...

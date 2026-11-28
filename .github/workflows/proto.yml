@@ -1,0 +1,14 @@
+name: proto
+on:
+  pull_request:
+jobs:
+  proto-check:
+    if: hashFiles('proto/buf.yaml') != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: bufbuild/buf-setup-action@v1
+      - run: buf lint proto
+      - run: buf breaking proto --against '.git#branch=origin/main,subdir=proto'

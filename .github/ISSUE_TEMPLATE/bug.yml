@@ -1,0 +1,18 @@
+name: Bug
+description: Something is broken or a number looks wrong
+labels: ["type:bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+    validations: { required: true }
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: input
+    id: security
+    attributes:
+      label: Security, listing and period involved
+      description: For wrong number reports, name the listing, the field and the period

@@ -1,0 +1,19 @@
+name: Data source or licence
+description: Track a data source, vendor or licensing task
+labels: ["type:data-source", "licensing"]
+body:
+  - type: input
+    id: source
+    attributes:
+      label: Source and exchange or market
+    validations: { required: true }
+  - type: textarea
+    id: terms
+    attributes:
+      label: Terms
+      description: Display rights, redistribution, delayed or real time, fees, reporting duties
+  - type: textarea
+    id: format
+    attributes:
+      label: Delivery format and cadence
+      description: FIX, WebSocket, files, HTTP, update schedule

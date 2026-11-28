@@ -1,0 +1,31 @@
+# dependencies and build output
+node_modules/
+dist/
+build/
+target/
+.vite/
+coverage/
+*.tsbuildinfo
+__pycache__/
+.venv/
+*.pyc
+
+# local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# editor and OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# LICENSED MARKET DATA MUST NEVER BE COMMITTED
+# Exchange and vendor files are covered by redistribution terms.
+# Use synthetic data under fixtures/synthetic or data that is explicitly cleared in docs/data-licensing.md
+/data/
+*.parquet
+*.xlsx
