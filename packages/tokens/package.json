@@ -2,5 +2,20 @@
   "name": "@hela/tokens",
   "version": "0.0.0",
   "private": true,
-  "description": "Design tokens source of truth. Build script arrives in Phase 0, sprint 1."
+  "type": "module",
+  "main": "dist/tokens.js",
+  "types": "dist/tokens.d.ts",
+  "exports": {
+    ".": { "types": "./dist/tokens.d.ts", "default": "./dist/tokens.js" },
+    "./dark.css": "./dist/dark.css",
+    "./light.css": "./dist/light.css",
+    "./density.css": "./dist/density.css"
+  },
+  "scripts": {
+    "build": "tsx build.ts"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.3"
+  }
 }

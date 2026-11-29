@@ -1,29 +1,42 @@
-# Local stack for development. Services (api-gateway, stream-engine, batch) are added in Phase 1.
+# Local stack. Application services are added as they are built (see BUILD_STATUS.md).
+name: hela
+
 services:
-  db:
+  postgres:
     image: timescale/timescaledb:latest-pg16
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-hela}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hela_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hela_local}
       POSTGRES_DB: ${POSTGRES_DB:-hela}
-    ports: ["${POSTGRES_PORT:-5432}:5432"]
-    volumes: [dbdata:/var/lib/postgresql/data]
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hela}"]
       interval: 5s
       timeout: 3s
       retries: 10
-  nats:
-    image: nats:2
-    command: ["-js", "-m", "8222"]
-    ports: ["${NATS_PORT:-4222}:4222", "8222:8222"]
+
   redis:
-    image: redis:7
-    ports: ["${REDIS_PORT:-6379}:6379"]
+    image: redis:7-alpine
+    ports: ["6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  nats:
+    image: nats:2.10-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    ports: ["4222:4222", "8222:8222"]
+    volumes: [natsdata:/data]
+
+  # api-gateway:    enabled in Stage 7 (services/api-gateway)
+  # stream-engine:  enabled in Stage 8 (services/stream-engine)
+  # mock-feed:      enabled with the engine, replays fixtures at market speed
+
 volumes:
-  dbdata:
+  pgdata:
+  natsdata:

@@ -1,38 +1,53 @@
 # Hela
 
-A friendlier terminal for African capital markets (NGX, JSE, EGX, NSE and later BRVM, GSE, DSE): TradingView class charting joined to Koyfin class research, built first for retail traders, retail investors and advisors. Institutions come later.
+A friendlier terminal for African capital markets. NGX, JSE, EGX and NSE in one fast workspace, with local, USD and parallel FX on every number.
+
+Positioning: TradingView charts plus Koyfin clarity, built for retail traders and advisors first, institutions later.
 
 ## Status
-Phase 0: shell and design system. See docs/roadmap.md and the phase labels on GitHub issues.
 
-## Repository map
-| Path | Contents |
-|---|---|
-| apps/web | The terminal frontend |
-| packages | Shared frontend packages: tokens, ui, data-client, function-codes, i18n |
-| services | api-gateway (Go), stream-engine (Rust), batch (Python). Added from Phase 1 |
-| proto, api | Contracts: protobuf and OpenAPI |
-| db | Migrations and seeds |
-| infra | Infrastructure as code and observability |
-| tools | Developer tooling, mock feed |
-| docs | Architecture, decisions, runbooks, licensing notes |
+See [BUILD_STATUS.md](./BUILD_STATUS.md). It is the single source of truth for what exists and what is next.
 
-## Quick start
+## Layout
+
+| Path | What lives there |
+| --- | --- |
+| `apps/web` | The terminal frontend (React, Vite, TypeScript) |
+| `packages/tokens` | Design tokens, the source of truth for every colour, size and motion value |
+| `packages/ui` | Tables, primitives, charts, feedback components |
+| `packages/data-client` | Typed REST client and query keys |
+| `packages/function-codes` | The function registry and command grammar |
+| `packages/i18n` | Locale loading, number formatting, RTL helpers |
+| `packages/config` | Shared ESLint, Prettier and tsconfig |
+| `services/api-gateway` | Go (Fiber, pgx, JWT) REST gateway |
+| `services/stream-engine` | Rust (Tokio) ingestion, FX engine, WebSocket broadcaster |
+| `services/batch` | Python end of day and fundamentals tier |
+| `proto` and `api` | Streaming and REST contracts |
+| `db` | Migrations, seeds, TimescaleDB setup |
+| `infra`, `tools`, `docs` | Infrastructure, developer tooling, decisions and runbooks |
+
+## Run it
+
+```bash
+corepack enable
+pnpm install
+pnpm tokens:build     # generate CSS variables from packages/tokens
+pnpm dev              # web app on http://localhost:5173
 ```
+
+Full stack (Postgres, Timescale, NATS, Redis, mock feed):
+
+```bash
 cp .env.example .env
-make up          # Timescale, NATS, Redis
-make install     # pnpm install
-make check       # lint, typecheck, test, build
+make up
 ```
-Requires Node 22+, pnpm, Docker.
 
-## How we work
-- Trunk based. main is always releasable. Work happens on short lived branches named type/short-description, for example feat/command-palette.
-- Every change is a pull request, squash merged. Delete the branch after merge.
-- Conventional Commits: feat, fix, chore, docs, refactor, test, perf. Scope by area, for example feat(web): add fx basis control.
-- Contracts first: proto and OpenAPI changes go in their own commit.
-- Every issue carries one phase label, one area label and one type label.
-- Releases are tags: v0.1.0 at the end of Phase 0 and so on.
+## Rules that keep the repo healthy
 
-## Licensed data rule
-Never commit exchange or vendor data. Use synthetic fixtures under fixtures/synthetic. CI blocks data files outside that path. See docs/data-licensing.md.
+1. Contracts first. Change proto or OpenAPI in its own commit.
+2. No raw hex and no raw pixel values in components. Tokens only.
+3. No money math on the client. The server converts, the client formats.
+4. No floats for amounts in Go, Rust or Python. Decimals only.
+5. Adapters are the only code that knows an exchange.
+6. A new function code is one registry entry, one page file, one route.
+7. Every adapter and loader ships with fixtures and a golden test.
