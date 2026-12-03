@@ -7,7 +7,7 @@ jobs:
   guard:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Block licensed or bulk data files
         run: |
           bad=$(git ls-files | grep -E '\.(csv|tsv|parquet|xlsx|xls)$' | grep -v 'fixtures/synthetic/' || true)
