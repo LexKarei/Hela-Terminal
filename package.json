@@ -3,16 +3,14 @@
   "private": true,
   "version": "0.0.0",
   "packageManager": "pnpm@12.18.0",
-  "engines": {
-    "node": ">=22"
-  },
+  "engines": { "node": ">=22" },
   "scripts": {
     "dev": "pnpm --filter @hela/web dev",
-    "build": "pnpm tokens:build && pnpm -r build",
+    "build": "pnpm tokens:build && pnpm -r --if-present build",
     "tokens:build": "pnpm --filter @hela/tokens build",
-    "typecheck": "pnpm -r typecheck",
-    "lint": "pnpm -r lint --if-present",
-    "test": "pnpm -r test --if-present",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "lint": "pnpm -r --if-present lint",
+    "test": "pnpm -r --if-present test",
     "format": "prettier --write ."
   },
   "devDependencies": {

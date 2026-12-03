@@ -1,14 +1,25 @@
 name: proto
+
 on:
+  push:
+    paths: ["proto/**", "api/**", "buf.work.yaml", ".github/workflows/proto.yml"]
   pull_request:
+    paths: ["proto/**", "api/**", "buf.work.yaml", ".github/workflows/proto.yml"]
+
+concurrency:
+  group: proto-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  proto-check:
-    if: hashFiles('proto/buf.yaml') != ''
+  check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 0   # buf breaking needs history to compare against main
       - uses: bufbuild/buf-setup-action@v1
-      - run: buf lint proto
-      - run: buf breaking proto --against '.git#branch=origin/main,subdir=proto'
+      - run: buf lint
+      - name: Breaking change check
+        if: github.event_name == 'pull_request'
+        run: buf breaking --against ".git#branch=origin/main,subdir=proto"

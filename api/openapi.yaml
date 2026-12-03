@@ -1,0 +1,1426 @@
+openapi: 3.1.0
+info:
+  title: Hela API
+  version: 0.1.0
+  summary: REST contract for the Hela terminal.
+  description: |
+    Source of truth for the Go gateway and for `packages/data-client/src/types.gen.ts`.
+    Change this file in its own commit. CI regenerates types and fails if they are stale.
+
+    Conventions that every endpoint follows:
+
+    1. **Amounts are decimal strings, never floats.** `"1234.50"`, not `1234.5`.
+    2. **Every numeric value is a `Datum`.** It carries value, currency, as_of, source and
+       quality, so the UI can show provenance without a second request.
+    3. **Locked data returns `{ "locked": true }`** in place of the value. The server never
+       sends data the caller is not entitled to.
+    4. **Currency conversion happens on the server.** Pass `ccy` and `fxbasis`; the client
+       never does money math. Flows convert at the period average rate, balances at period end.
+    5. **One error shape**, cursor pagination, and ETags on cacheable series.
+servers:
+  - url: http://localhost:8080
+    description: Local gateway
+  - url: https://api.hela.example
+    description: Placeholder for production
+
+tags:
+  - { name: Auth }
+  - { name: Search }
+  - { name: Securities }
+  - { name: Markets }
+  - { name: FX }
+  - { name: News }
+  - { name: Screens }
+  - { name: Me }
+  - { name: Ops }
+
+security:
+  - bearerAuth: []
+
+paths:
+  /healthz:
+    get:
+      tags: [Ops]
+      operationId: getLiveness
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: Process is up.
+          content:
+            application/json:
+              schema: { type: object, required: [status], properties: { status: { type: string, const: ok } } }
+
+  /readyz:
+    get:
+      tags: [Ops]
+      operationId: getReadiness
+      summary: Readiness probe (database, Redis, NATS reachable)
+      security: []
+      responses:
+        "200": { description: Ready. }
+        "503":
+          description: A dependency is down.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /v1/auth/sign-in:
+    post:
+      tags: [Auth]
+      operationId: signIn
+      summary: Exchange credentials for an access token
+      description: Sets a rotating refresh token in an httpOnly, Secure, SameSite=Strict cookie.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SignInRequest" }
+      responses:
+        "200":
+          description: Signed in.
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/RefreshCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /v1/auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshSession
+      summary: Rotate the refresh cookie and issue a new access token
+      security: []
+      parameters:
+        - name: hela_refresh
+          in: cookie
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Rotated.
+          headers:
+            Set-Cookie: { $ref: "#/components/headers/RefreshCookie" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/auth/sign-out:
+    post:
+      tags: [Auth]
+      operationId: signOut
+      summary: Revoke the current session
+      responses:
+        "204": { description: Signed out and token added to the revocation list. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/stream/ticket:
+    post:
+      tags: [Auth]
+      operationId: createStreamTicket
+      summary: Issue a one time WebSocket ticket
+      description: Connect with `wss://.../v1/stream?ticket=...`. Tickets are single use and expire in 30 seconds.
+      responses:
+        "200":
+          description: Ticket issued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ticket, expires_at]
+                properties:
+                  ticket: { type: string }
+                  expires_at: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/search:
+    get:
+      tags: [Search]
+      operationId: search
+      summary: Search securities, function codes and macro series
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 80 }
+        - name: types
+          in: query
+          description: Restrict result types. Defaults to all.
+          schema:
+            type: array
+            items: { $ref: "#/components/schemas/SearchResultType" }
+          style: form
+          explode: false
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Ranked results.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/SearchResult" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/securities/{id}/header:
+    get:
+      tags: [Securities]
+      operationId: getSecurityHeader
+      summary: Composite call for the quote strip
+      parameters:
+        - { $ref: "#/components/parameters/SecurityId" }
+        - { $ref: "#/components/parameters/Ccy" }
+        - { $ref: "#/components/parameters/FxBasis" }
+      responses:
+        "200":
+          description: Quote header.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecurityHeader" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/securities/{id}/snapshot:
+    get:
+      tags: [Securities]
+      operationId: getSecuritySnapshot
+      summary: Overview widgets in one response
+      parameters:
+        - { $ref: "#/components/parameters/SecurityId" }
+        - { $ref: "#/components/parameters/Ccy" }
+        - { $ref: "#/components/parameters/FxBasis" }
+      responses:
+        "200":
+          description: Snapshot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SecuritySnapshot" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/securities/{id}/prices:
+    get:
+      tags: [Securities]
+      operationId: getPrices
+      summary: OHLCV series
+      parameters:
+        - { $ref: "#/components/parameters/SecurityId" }
+        - { $ref: "#/components/parameters/From" }
+        - { $ref: "#/components/parameters/To" }
+        - name: interval
+          in: query
+          schema: { $ref: "#/components/schemas/PriceInterval" }
+        - name: adjusted
+          in: query
+          description: Apply split and dividend adjustment factors.
+          schema: { type: boolean, default: true }
+        - { $ref: "#/components/parameters/Ccy" }
+        - { $ref: "#/components/parameters/FxBasis" }
+        - { $ref: "#/components/parameters/IfNoneMatch" }
+      responses:
+        "200":
+          description: Price bars, oldest first.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PriceSeries" }
+        "304": { description: Not modified. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/securities/{id}/fundamentals:
+    get:
+      tags: [Securities]
+      operationId: getFundamentals
+      summary: Financial statements as a periods by metrics grid
+      description: LTM is derived server side from quarterly data and is never stored.
+      parameters:
+        - { $ref: "#/components/parameters/SecurityId" }
+        - name: statement
+          in: query
+          required: true
+          schema: { $ref: "#/components/schemas/StatementType" }
+        - name: basis
+          in: query
+          schema: { $ref: "#/components/schemas/PeriodBasis" }
+        - { $ref: "#/components/parameters/From" }
+        - { $ref: "#/components/parameters/To" }
+        - { $ref: "#/components/parameters/Ccy" }
+        - { $ref: "#/components/parameters/FxBasis" }
+        - { $ref: "#/components/parameters/IfNoneMatch" }
+      responses:
+        "200":
+          description: Statement grid.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FundamentalsGrid" }
+        "304": { description: Not modified. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/securities/{id}/estimates:
+    get:
+      tags: [Securities]
+      operationId: getEstimates
+      summary: Consensus estimates by fiscal period
+      parameters:
+        - { $ref: "#/components/parameters/SecurityId" }
+        - name: metric
+          in: query
+          required: true
+          schema: { type: string, examples: [eps, revenue, ebitda] }
+        - { $ref: "#/components/parameters/Ccy" }
+        - { $ref: "#/components/parameters/FxBasis" }
+      responses:
+        "200":
+          description: Estimates with point in time history.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/EstimateSeries" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/securities/{id}/price-target:
+    get:
+      tags: [Securities]
+      operationId: getPriceTarget
+      summary: Price target consensus and history
+      parameters:
+        - { $ref: "#/components/parameters/SecurityId" }
+        - { $ref: "#/components/parameters/Ccy" }
+        - { $ref: "#/components/parameters/FxBasis" }
+      responses:
+        "200":
+          description: Price target.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PriceTarget" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/securities/{id}/ratings:
+    get:
+      tags: [Securities]
+      operationId: getRatings
+      summary: Analyst rating distribution and history
+      parameters:
+        - { $ref: "#/components/parameters/SecurityId" }
+      responses:
+        "200":
+          description: Ratings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Ratings" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/securities/{id}/ownership:
+    get:
+      tags: [Securities]
+      operationId: getOwnership
+      summary: Holders by type
+      parameters:
+        - { $ref: "#/components/parameters/SecurityId" }
+        - name: holder_type
+          in: query
+          schema: { $ref: "#/components/schemas/HolderType" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Holders page.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OwnershipPage" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/securities/{id}/dividends:
+    get:
+      tags: [Securities]
+      operationId: getDividends
+      summary: Dividend schedule and yield series
+      parameters:
+        - { $ref: "#/components/parameters/SecurityId" }
+        - { $ref: "#/components/parameters/From" }
+        - { $ref: "#/components/parameters/To" }
+        - { $ref: "#/components/parameters/Ccy" }
+        - { $ref: "#/components/parameters/FxBasis" }
+      responses:
+        "200":
+          description: Dividends.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Dividends" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/markets/{code}/movers:
+    get:
+      tags: [Markets]
+      operationId: getMovers
+      summary: Gainers, losers and most active
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/MarketCode" }
+        - name: universe
+          in: query
+          schema: { type: string, examples: [all, blue-chip, nse20] }
+        - name: session
+          in: query
+          schema: { $ref: "#/components/schemas/Session_" }
+        - { $ref: "#/components/parameters/Ccy" }
+        - { $ref: "#/components/parameters/FxBasis" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Movers.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Movers" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/markets/yields:
+    get:
+      tags: [Markets]
+      operationId: getYields
+      summary: Sovereign yield curves
+      parameters:
+        - name: countries
+          in: query
+          required: true
+          description: ISO 3166 alpha-2 codes, comma separated.
+          schema:
+            type: array
+            items: { type: string, pattern: "^[A-Z]{2}$" }
+          style: form
+          explode: false
+      responses:
+        "200":
+          description: One curve per country.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/YieldCurves" }
+
+  /v1/fx/{pair}/history:
+    get:
+      tags: [FX]
+      operationId: getFxHistory
+      summary: FX history by rate type
+      description: Official, interbank, parallel and indicative rates are separate series, each with source and quality.
+      parameters:
+        - name: pair
+          in: path
+          required: true
+          schema: { type: string, pattern: "^[A-Z]{6}$", examples: [USDKES, USDNGN] }
+        - name: type
+          in: query
+          schema:
+            type: array
+            items: { $ref: "#/components/schemas/FxRateType" }
+          style: form
+          explode: false
+        - { $ref: "#/components/parameters/From" }
+        - { $ref: "#/components/parameters/To" }
+        - name: interval
+          in: query
+          schema: { $ref: "#/components/schemas/PriceInterval" }
+        - { $ref: "#/components/parameters/IfNoneMatch" }
+      responses:
+        "200":
+          description: Series per rate type, plus premium to official when both exist.
+          headers:
+            ETag: { $ref: "#/components/headers/ETag" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FxHistory" }
+        "304": { description: Not modified. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/news:
+    get:
+      tags: [News]
+      operationId: listNews
+      summary: News and regulatory wire
+      parameters:
+        - name: scope
+          in: query
+          schema: { $ref: "#/components/schemas/NewsScope" }
+        - name: tags
+          in: query
+          schema: { type: array, items: { type: string } }
+          style: form
+          explode: false
+        - name: region
+          in: query
+          schema: { type: string }
+        - name: listing_id
+          in: query
+          schema: { $ref: "#/components/schemas/ListingId" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: News page, newest first.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NewsPage" }
+
+  /v1/screens/run:
+    post:
+      tags: [Screens]
+      operationId: runScreen
+      summary: Run a screen
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ScreenDefinition" }
+      responses:
+        "200":
+          description: Result grid.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ScreenResult" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  /v1/me/workspaces:
+    get:
+      tags: [Me]
+      operationId: listWorkspaces
+      summary: List workspaces
+      responses:
+        "200":
+          description: Workspaces.
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: "#/components/schemas/Workspace" } } } }
+    post:
+      tags: [Me]
+      operationId: createWorkspace
+      summary: Create a workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkspaceInput" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workspace" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  /v1/me/workspaces/{workspaceId}:
+    parameters:
+      - { $ref: "#/components/parameters/WorkspaceId" }
+    get:
+      tags: [Me]
+      operationId: getWorkspace
+      summary: Get a workspace
+      responses:
+        "200":
+          description: Workspace.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workspace" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Me]
+      operationId: updateWorkspace
+      summary: Replace a workspace layout
+      description: Send the version you loaded in `If-Match`. A stale version returns 409 so two tabs never overwrite each other silently.
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: { type: string, description: The workspace `version` as a string. }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkspaceInput" }
+      responses:
+        "200":
+          description: Updated, version incremented.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Workspace" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/Invalid" }
+    delete:
+      tags: [Me]
+      operationId: deleteWorkspace
+      summary: Delete a workspace
+      responses:
+        "204": { description: Deleted. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/me/watchlists:
+    get:
+      tags: [Me]
+      operationId: listWatchlists
+      summary: List watchlists
+      responses:
+        "200":
+          description: Watchlists.
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: "#/components/schemas/Watchlist" } } } }
+    post:
+      tags: [Me]
+      operationId: createWatchlist
+      summary: Create a watchlist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WatchlistInput" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Watchlist" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  /v1/me/watchlists/{watchlistId}:
+    parameters:
+      - { $ref: "#/components/parameters/WatchlistId" }
+    get:
+      tags: [Me]
+      operationId: getWatchlist
+      summary: Get a watchlist
+      responses:
+        "200":
+          description: Watchlist.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Watchlist" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Me]
+      operationId: updateWatchlist
+      summary: Replace a watchlist
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WatchlistInput" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Watchlist" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Invalid" }
+    delete:
+      tags: [Me]
+      operationId: deleteWatchlist
+      summary: Delete a watchlist
+      responses:
+        "204": { description: Deleted. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/me/alerts:
+    get:
+      tags: [Me]
+      operationId: listAlerts
+      summary: List alerts
+      responses:
+        "200":
+          description: Alerts.
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { type: array, items: { $ref: "#/components/schemas/Alert" } } } }
+    post:
+      tags: [Me]
+      operationId: createAlert
+      summary: Create an alert
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlertInput" }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Alert" }
+        "422": { $ref: "#/components/responses/Invalid" }
+
+  /v1/me/alerts/{alertId}:
+    parameters:
+      - { $ref: "#/components/parameters/AlertId" }
+    put:
+      tags: [Me]
+      operationId: updateAlert
+      summary: Replace an alert
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AlertInput" }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Alert" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/Invalid" }
+    delete:
+      tags: [Me]
+      operationId: deleteAlert
+      summary: Delete an alert
+      responses:
+        "204": { description: Deleted. }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Short lived access token (10 to 15 minutes). Refresh through `/v1/auth/refresh`.
+
+  headers:
+    ETag:
+      description: Entity tag for conditional requests.
+      schema: { type: string }
+    RefreshCookie:
+      description: Rotating refresh token. httpOnly, Secure, SameSite=Strict, path `/v1/auth`.
+      schema: { type: string }
+
+  parameters:
+    SecurityId:
+      name: id
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/ListingId" }
+    WorkspaceId:
+      name: workspaceId
+      in: path
+      required: true
+      schema: { type: string, pattern: "^wsp_[A-Za-z0-9]+$" }
+    WatchlistId:
+      name: watchlistId
+      in: path
+      required: true
+      schema: { type: string, pattern: "^wlt_[A-Za-z0-9]+$" }
+    AlertId:
+      name: alertId
+      in: path
+      required: true
+      schema: { type: string, pattern: "^alr_[A-Za-z0-9]+$" }
+    From:
+      name: from
+      in: query
+      schema: { type: string, format: date }
+    To:
+      name: to
+      in: query
+      schema: { type: string, format: date }
+    Ccy:
+      name: ccy
+      in: query
+      description: Display currency, ISO 4217. Defaults to the listing currency.
+      schema: { type: string, pattern: "^[A-Z]{3}$" }
+    FxBasis:
+      name: fxbasis
+      in: query
+      description: "`LOC` local currency, `USD` converted at the official rate, `PAR` converted at the parallel rate."
+      schema: { $ref: "#/components/schemas/FxBasis" }
+    Cursor:
+      name: cursor
+      in: query
+      description: Opaque cursor from a previous `next_cursor`.
+      schema: { type: string }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      schema: { type: string }
+
+  responses:
+    Unauthorized:
+      description: Missing, expired or revoked token.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: No such resource.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: The resource changed since you loaded it.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Invalid:
+      description: Validation failed.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RateLimited:
+      description: Too many requests.
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    # ---------- Errors ----------
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id]
+          properties:
+            code: { $ref: "#/components/schemas/ErrorCode" }
+            message: { type: string }
+            request_id: { type: string }
+            details:
+              type: array
+              items:
+                type: object
+                required: [field, issue]
+                properties:
+                  field: { type: string }
+                  issue: { type: string }
+    ErrorCode:
+      type: string
+      enum: [unauthorized, forbidden, not_found, conflict, invalid_request, rate_limited, entitlement_required, upstream_unavailable, internal]
+
+    # ---------- Primitives ----------
+    ListingId:
+      type: string
+      pattern: "^lst_[A-Za-z0-9]+$"
+      description: Listing id, for example `lst_ngx_safcom`.
+    Decimal:
+      type: string
+      pattern: "^-?[0-9]+(\\.[0-9]+)?$"
+      description: Decimal as a string. Never a float.
+    FxBasis:
+      type: string
+      enum: [LOC, USD, PAR]
+      default: LOC
+    FxRateType:
+      type: string
+      enum: [official, interbank, parallel, indicative]
+    DataQuality:
+      type: string
+      enum: [realtime, delayed, eod, estimated, derived, stale]
+      description: Drives the provenance dot. `derived` includes conversions at a parallel rate.
+    MarketCode:
+      type: string
+      enum: [NGX, JSE, EGX, NSE]
+    Session_:
+      type: string
+      enum: [pre, open, close, auction, all]
+    PriceInterval:
+      type: string
+      enum: [1m, 5m, 15m, 1h, 1d, 1w, 1M]
+      default: 1d
+    StatementType:
+      type: string
+      enum: [income, balance, cashflow, ratios, segments]
+    PeriodBasis:
+      type: string
+      enum: [LTM, Q, Y]
+      default: Y
+    HolderType:
+      type: string
+      enum: [institution, fund, insider, government, foreign]
+    NewsScope:
+      type: string
+      enum: [market, security, regulatory, macro]
+    SearchResultType:
+      type: string
+      enum: [security, function, macro]
+
+    FxApplied:
+      type: object
+      description: Present when a conversion was applied. The UI shows an amber dot for `parallel`.
+      required: [basis, rate, type, source, as_of]
+      properties:
+        basis: { $ref: "#/components/schemas/FxBasis" }
+        rate: { $ref: "#/components/schemas/Decimal" }
+        type: { $ref: "#/components/schemas/FxRateType" }
+        source: { type: string }
+        as_of: { type: string, format: date-time }
+
+    Datum:
+      type: object
+      description: A numeric value with provenance.
+      required: [value, as_of, source, quality]
+      properties:
+        value: { $ref: "#/components/schemas/Decimal" }
+        unit:
+          type: string
+          description: Display unit such as `%`, `x`, `K`, `M`, `B`. Absent for plain amounts.
+        ccy: { type: [string, "null"], pattern: "^[A-Z]{3}$" }
+        as_of: { type: string, format: date-time }
+        source: { type: string }
+        quality: { $ref: "#/components/schemas/DataQuality" }
+        fx: { $ref: "#/components/schemas/FxApplied" }
+    Locked:
+      type: object
+      required: [locked]
+      properties:
+        locked: { type: boolean, const: true }
+        feature: { type: string, description: Feature or data tier that unlocks this value. }
+    MaybeDatum:
+      description: A datum, a locked marker, or null when not available.
+      oneOf:
+        - { $ref: "#/components/schemas/Datum" }
+        - { $ref: "#/components/schemas/Locked" }
+        - { type: "null" }
+
+    # ---------- Auth ----------
+    SignInRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, format: password, minLength: 10 }
+    Session:
+      type: object
+      required: [access_token, expires_at, user]
+      properties:
+        access_token: { type: string }
+        expires_at: { type: string, format: date-time }
+        user: { $ref: "#/components/schemas/User" }
+    User:
+      type: object
+      required: [id, email, plan, entitlements]
+      properties:
+        id: { type: string }
+        email: { type: string, format: email }
+        name: { type: string }
+        plan: { type: string, examples: [free, pro, institutional] }
+        entitlements:
+          type: object
+          required: [features, data_tier, exchanges]
+          properties:
+            features: { type: array, items: { type: string } }
+            data_tier: { type: string, enum: [delayed, realtime] }
+            exchanges: { type: array, items: { $ref: "#/components/schemas/MarketCode" } }
+
+    # ---------- Search ----------
+    SearchResult:
+      type: object
+      required: [type, id, title]
+      properties:
+        type: { $ref: "#/components/schemas/SearchResultType" }
+        id: { type: string, description: "Listing id, function code or macro series code." }
+        title: { type: string }
+        subtitle: { type: string }
+        market: { $ref: "#/components/schemas/MarketCode" }
+        ccy: { type: string }
+        score: { type: number }
+
+    # ---------- Securities ----------
+    SecurityHeader:
+      type: object
+      required: [id, ticker, name, market, ccy, session, last, change, change_pct]
+      properties:
+        id: { $ref: "#/components/schemas/ListingId" }
+        ticker: { type: string }
+        name: { type: string }
+        market: { $ref: "#/components/schemas/MarketCode" }
+        ccy: { type: string, description: Listing currency. }
+        display_ccy: { type: string, description: Currency after conversion. }
+        sector: { type: string }
+        session: { $ref: "#/components/schemas/Session_" }
+        last: { $ref: "#/components/schemas/MaybeDatum" }
+        change: { $ref: "#/components/schemas/MaybeDatum" }
+        change_pct: { $ref: "#/components/schemas/MaybeDatum" }
+        volume: { $ref: "#/components/schemas/MaybeDatum" }
+        market_cap: { $ref: "#/components/schemas/MaybeDatum" }
+        adtv_30d_usd: { $ref: "#/components/schemas/MaybeDatum" }
+        foreign_ownership_pct: { $ref: "#/components/schemas/MaybeDatum" }
+        limit_band:
+          type: [object, "null"]
+          description: Price limit band for the session.
+          required: [lower, upper]
+          properties:
+            lower: { $ref: "#/components/schemas/Datum" }
+            upper: { $ref: "#/components/schemas/Datum" }
+        week52_range:
+          type: [object, "null"]
+          required: [low, high]
+          properties:
+            low: { $ref: "#/components/schemas/Datum" }
+            high: { $ref: "#/components/schemas/Datum" }
+        fx: { $ref: "#/components/schemas/FxApplied" }
+    SecuritySnapshot:
+      type: object
+      required: [header]
+      properties:
+        header: { $ref: "#/components/schemas/SecurityHeader" }
+        profile:
+          type: object
+          properties:
+            description: { type: string }
+            sector: { type: string }
+            industry: { type: string }
+            employees: { type: integer }
+            website: { type: string, format: uri }
+            listed_on: { type: string, format: date }
+        key_stats:
+          type: array
+          description: Label and value pairs for the key stats widget.
+          items:
+            type: object
+            required: [key, label, value]
+            properties:
+              key: { type: string }
+              label: { type: string }
+              value: { $ref: "#/components/schemas/MaybeDatum" }
+        performance:
+          type: array
+          items:
+            type: object
+            required: [period, return_pct]
+            properties:
+              period: { type: string, enum: [1D, 1W, 1M, 3M, 6M, YTD, 1Y, 3Y, 5Y] }
+              return_pct: { $ref: "#/components/schemas/MaybeDatum" }
+              vs_index_pct: { $ref: "#/components/schemas/MaybeDatum" }
+        valuation:
+          type: array
+          description: Multiples with a percentile versus peers, 0 to 100, for the percentile track.
+          items:
+            type: object
+            required: [metric_id, label, value]
+            properties:
+              metric_id: { type: string }
+              label: { type: string }
+              value: { $ref: "#/components/schemas/MaybeDatum" }
+              percentile: { type: [number, "null"], minimum: 0, maximum: 100 }
+              polarity: { type: string, enum: [higher_better, lower_better] }
+        recent_news:
+          type: array
+          items: { $ref: "#/components/schemas/NewsItem" }
+    PriceBar:
+      type: object
+      required: [t, o, h, l, c, v]
+      properties:
+        t: { type: string, format: date-time }
+        o: { $ref: "#/components/schemas/Decimal" }
+        h: { $ref: "#/components/schemas/Decimal" }
+        l: { $ref: "#/components/schemas/Decimal" }
+        c: { $ref: "#/components/schemas/Decimal" }
+        v: { $ref: "#/components/schemas/Decimal" }
+    PriceSeries:
+      type: object
+      required: [id, interval, adjusted, ccy, quality, bars]
+      properties:
+        id: { $ref: "#/components/schemas/ListingId" }
+        interval: { $ref: "#/components/schemas/PriceInterval" }
+        adjusted: { type: boolean }
+        ccy: { type: string }
+        quality: { $ref: "#/components/schemas/DataQuality" }
+        source: { type: string }
+        fx: { $ref: "#/components/schemas/FxApplied" }
+        bars:
+          type: array
+          items: { $ref: "#/components/schemas/PriceBar" }
+    FundamentalsGrid:
+      type: object
+      required: [id, statement, basis, ccy, periods, rows]
+      properties:
+        id: { $ref: "#/components/schemas/ListingId" }
+        statement: { $ref: "#/components/schemas/StatementType" }
+        basis: { $ref: "#/components/schemas/PeriodBasis" }
+        ccy: { type: string }
+        fx: { $ref: "#/components/schemas/FxApplied" }
+        periods:
+          type: array
+          items:
+            type: object
+            required: [key, label, period_end]
+            properties:
+              key: { type: string, examples: [FY2024, Q3-2025, LTM] }
+              label: { type: string }
+              period_end: { type: string, format: date }
+              restated: { type: boolean }
+              filed_at: { type: [string, "null"], format: date-time }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [metric_id, label, values]
+            properties:
+              metric_id: { type: string }
+              label: { type: string }
+              unit: { type: string }
+              polarity: { type: string, enum: [higher_better, lower_better, neutral] }
+              indent: { type: integer, minimum: 0, maximum: 4 }
+              emphasis: { type: boolean, description: Total or subtotal row. }
+              values:
+                type: array
+                description: One entry per period, same order as `periods`.
+                items: { $ref: "#/components/schemas/MaybeDatum" }
+    EstimateSeries:
+      type: object
+      required: [id, metric, ccy, periods]
+      properties:
+        id: { $ref: "#/components/schemas/ListingId" }
+        metric: { type: string }
+        ccy: { type: string }
+        fx: { $ref: "#/components/schemas/FxApplied" }
+        periods:
+          type: array
+          items:
+            type: object
+            required: [fiscal_period, n_analysts, mean, high, low]
+            properties:
+              fiscal_period: { type: string }
+              n_analysts: { type: integer }
+              mean: { $ref: "#/components/schemas/MaybeDatum" }
+              high: { $ref: "#/components/schemas/MaybeDatum" }
+              low: { $ref: "#/components/schemas/MaybeDatum" }
+              actual: { $ref: "#/components/schemas/MaybeDatum" }
+              history:
+                type: array
+                description: Point in time mean for the revision trend chart.
+                items:
+                  type: object
+                  required: [as_of, mean]
+                  properties:
+                    as_of: { type: string, format: date }
+                    mean: { $ref: "#/components/schemas/Decimal" }
+    PriceTarget:
+      type: object
+      required: [id, ccy, current]
+      properties:
+        id: { $ref: "#/components/schemas/ListingId" }
+        ccy: { type: string }
+        fx: { $ref: "#/components/schemas/FxApplied" }
+        current:
+          type: object
+          required: [high, mean, low, as_of]
+          properties:
+            high: { $ref: "#/components/schemas/MaybeDatum" }
+            mean: { $ref: "#/components/schemas/MaybeDatum" }
+            low: { $ref: "#/components/schemas/MaybeDatum" }
+            as_of: { type: string, format: date }
+        history:
+          type: array
+          items:
+            type: object
+            required: [as_of, high, mean, low]
+            properties:
+              as_of: { type: string, format: date }
+              high: { $ref: "#/components/schemas/Decimal" }
+              mean: { $ref: "#/components/schemas/Decimal" }
+              low: { $ref: "#/components/schemas/Decimal" }
+    Ratings:
+      type: object
+      required: [id, current]
+      properties:
+        id: { $ref: "#/components/schemas/ListingId" }
+        current:
+          type: object
+          required: [strong_buy, buy, hold, sell, strong_sell, as_of]
+          properties:
+            strong_buy: { type: integer }
+            buy: { type: integer }
+            hold: { type: integer }
+            sell: { type: integer }
+            strong_sell: { type: integer }
+            as_of: { type: string, format: date }
+        history:
+          type: array
+          items:
+            type: object
+            required: [as_of, strong_buy, buy, hold, sell, strong_sell]
+            properties:
+              as_of: { type: string, format: date }
+              strong_buy: { type: integer }
+              buy: { type: integer }
+              hold: { type: integer }
+              sell: { type: integer }
+              strong_sell: { type: integer }
+    Holder:
+      type: object
+      required: [holder_id, name, type, shares, as_of]
+      properties:
+        holder_id: { type: string }
+        name: { type: string }
+        type: { $ref: "#/components/schemas/HolderType" }
+        shares: { $ref: "#/components/schemas/MaybeDatum" }
+        value: { $ref: "#/components/schemas/MaybeDatum" }
+        pct_outstanding: { $ref: "#/components/schemas/MaybeDatum" }
+        change_shares: { $ref: "#/components/schemas/MaybeDatum" }
+        as_of: { type: string, format: date }
+        filed_at: { type: [string, "null"], format: date-time }
+    OwnershipPage:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/Holder" }
+        next_cursor: { type: [string, "null"] }
+        foreign_ownership_pct: { $ref: "#/components/schemas/MaybeDatum" }
+    Dividends:
+      type: object
+      required: [id, ccy, schedule]
+      properties:
+        id: { $ref: "#/components/schemas/ListingId" }
+        ccy: { type: string }
+        fx: { $ref: "#/components/schemas/FxApplied" }
+        trailing_yield_pct: { $ref: "#/components/schemas/MaybeDatum" }
+        schedule:
+          type: array
+          items:
+            type: object
+            required: [ex_date, amount]
+            properties:
+              ex_date: { type: string, format: date }
+              record_date: { type: [string, "null"], format: date }
+              pay_date: { type: [string, "null"], format: date }
+              amount: { $ref: "#/components/schemas/MaybeDatum" }
+              kind: { type: string, enum: [interim, final, special] }
+        yield_series:
+          type: array
+          items:
+            type: object
+            required: [date, yield_pct]
+            properties:
+              date: { type: string, format: date }
+              yield_pct: { $ref: "#/components/schemas/Decimal" }
+
+    # ---------- Markets and FX ----------
+    Mover:
+      type: object
+      required: [id, ticker, name, last, change_pct]
+      properties:
+        id: { $ref: "#/components/schemas/ListingId" }
+        ticker: { type: string }
+        name: { type: string }
+        last: { $ref: "#/components/schemas/MaybeDatum" }
+        change_pct: { $ref: "#/components/schemas/MaybeDatum" }
+        volume: { $ref: "#/components/schemas/MaybeDatum" }
+        adtv_30d_usd: { $ref: "#/components/schemas/MaybeDatum" }
+        foreign_net_flow: { $ref: "#/components/schemas/MaybeDatum" }
+        spark: { type: array, items: { $ref: "#/components/schemas/Decimal" }, description: Up to 30 closes for the sparkline. }
+    Movers:
+      type: object
+      required: [market, session, gainers, losers, most_active]
+      properties:
+        market: { $ref: "#/components/schemas/MarketCode" }
+        universe: { type: string }
+        session: { $ref: "#/components/schemas/Session_" }
+        as_of: { type: string, format: date-time }
+        gainers: { type: array, items: { $ref: "#/components/schemas/Mover" } }
+        losers: { type: array, items: { $ref: "#/components/schemas/Mover" } }
+        most_active: { type: array, items: { $ref: "#/components/schemas/Mover" } }
+    YieldCurves:
+      type: object
+      required: [curves]
+      properties:
+        curves:
+          type: array
+          items:
+            type: object
+            required: [country, as_of, points]
+            properties:
+              country: { type: string }
+              as_of: { type: string, format: date }
+              points:
+                type: array
+                items:
+                  type: object
+                  required: [tenor, yield_pct]
+                  properties:
+                    tenor: { type: string, examples: [91D, 182D, 2Y, 10Y] }
+                    yield_pct: { $ref: "#/components/schemas/MaybeDatum" }
+                    change_bps: { $ref: "#/components/schemas/MaybeDatum" }
+    FxPoint:
+      type: object
+      required: [t, rate]
+      properties:
+        t: { type: string, format: date-time }
+        rate: { $ref: "#/components/schemas/Decimal" }
+    FxHistory:
+      type: object
+      required: [pair, series]
+      properties:
+        pair: { type: string }
+        series:
+          type: array
+          items:
+            type: object
+            required: [type, source, quality, points]
+            properties:
+              type: { $ref: "#/components/schemas/FxRateType" }
+              source: { type: string }
+              quality: { $ref: "#/components/schemas/DataQuality" }
+              points: { type: array, items: { $ref: "#/components/schemas/FxPoint" } }
+        premium_to_official:
+          description: Parallel versus official, in percent. Present when both series exist.
+          type: [array, "null"]
+          items:
+            type: object
+            required: [t, pct]
+            properties:
+              t: { type: string, format: date-time }
+              pct: { $ref: "#/components/schemas/Decimal" }
+
+    # ---------- News ----------
+    NewsItem:
+      type: object
+      required: [id, source, ts, headline]
+      properties:
+        id: { type: string }
+        source: { type: string }
+        ts: { type: string, format: date-time }
+        headline: { type: string }
+        summary: { type: string }
+        url: { type: [string, "null"], format: uri }
+        scope: { $ref: "#/components/schemas/NewsScope" }
+        region: { type: string }
+        regulator: { type: [string, "null"], examples: [CMA, SEC, FSCA, FRA] }
+        type: { type: string, examples: [announcement, filing, results, dividend, notice] }
+        listing_ids: { type: array, items: { $ref: "#/components/schemas/ListingId" } }
+        locked: { type: boolean, description: "Headline visible, body gated by entitlement." }
+    NewsPage:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/NewsItem" } }
+        next_cursor: { type: [string, "null"] }
+
+    # ---------- Screens ----------
+    ScreenFilter:
+      type: object
+      required: [metric, op]
+      properties:
+        metric: { type: string }
+        op: { type: string, enum: [gt, gte, lt, lte, eq, between, in] }
+        value: { description: "A number, a string, or an array depending on `op`." }
+    ScreenDefinition:
+      type: object
+      required: [universe, filters]
+      properties:
+        name: { type: string }
+        universe: { type: string, examples: [NGX, JSE, EGX, NSE, all] }
+        filters: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/ScreenFilter" } }
+        columns: { type: array, items: { type: string } }
+        sort:
+          type: object
+          required: [metric, direction]
+          properties:
+            metric: { type: string }
+            direction: { type: string, enum: [asc, desc] }
+        limit: { type: integer, minimum: 1, maximum: 500, default: 100 }
+        ccy: { type: string }
+        fxbasis: { $ref: "#/components/schemas/FxBasis" }
+    ScreenResult:
+      type: object
+      required: [columns, rows, total]
+      properties:
+        columns:
+          type: array
+          items:
+            type: object
+            required: [key, label]
+            properties:
+              key: { type: string }
+              label: { type: string }
+              unit: { type: string }
+        rows:
+          type: array
+          items:
+            type: object
+            required: [id, ticker, name, values]
+            properties:
+              id: { $ref: "#/components/schemas/ListingId" }
+              ticker: { type: string }
+              name: { type: string }
+              values: { type: array, items: { $ref: "#/components/schemas/MaybeDatum" } }
+        total: { type: integer }
+
+    # ---------- Me ----------
+    WorkspaceInput:
+      type: object
+      required: [name, layout]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60 }
+        layout:
+          type: object
+          description: Versioned layout JSON. Shape is owned by `apps/web/src/lib/layout`.
+          required: [schema_version]
+          properties:
+            schema_version: { type: integer }
+          additionalProperties: true
+    Workspace:
+      allOf:
+        - { $ref: "#/components/schemas/WorkspaceInput" }
+        - type: object
+          required: [id, version, updated_at]
+          properties:
+            id: { type: string }
+            version: { type: integer, description: Increments on every successful update. }
+            updated_at: { type: string, format: date-time }
+    WatchlistInput:
+      type: object
+      required: [name, items]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60 }
+        items:
+          type: array
+          maxItems: 500
+          items: { $ref: "#/components/schemas/ListingId" }
+    Watchlist:
+      allOf:
+        - { $ref: "#/components/schemas/WatchlistInput" }
+        - type: object
+          required: [id, updated_at]
+          properties:
+            id: { type: string }
+            updated_at: { type: string, format: date-time }
+    AlertInput:
+      type: object
+      required: [listing_id, condition, channels]
+      properties:
+        listing_id: { $ref: "#/components/schemas/ListingId" }
+        condition:
+          type: object
+          required: [kind, threshold]
+          properties:
+            kind: { type: string, enum: [price_above, price_below, pct_change_above, pct_change_below, volume_above] }
+            threshold: { $ref: "#/components/schemas/Decimal" }
+        channels:
+          type: array
+          minItems: 1
+          items: { type: string, enum: [in_app, email, push] }
+        enabled: { type: boolean, default: true }
+    Alert:
+      allOf:
+        - { $ref: "#/components/schemas/AlertInput" }
+        - type: object
+          required: [id, created_at]
+          properties:
+            id: { type: string }
+            created_at: { type: string, format: date-time }
+            last_triggered_at: { type: [string, "null"], format: date-time }
